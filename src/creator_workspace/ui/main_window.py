@@ -3,6 +3,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
     QComboBox, QLineEdit, QStackedWidget, QTabBar, QVBoxLayout, QWidget, QTextEdit, QPlainTextEdit,
+    QToolButton,
 )
 
 from creator_workspace.services.inbox_service import InboxService
@@ -30,6 +31,13 @@ from creator_workspace.workers.workflow_runner import WorkflowRunner
 
 class MainWindow(QMainWindow):
     search_completed = Signal(object)
+
+    def toggle_top_bar(self) -> None:
+        self._top_bar_collapsed = not self._top_bar_collapsed
+        self.top_bar.setVisible(not self._top_bar_collapsed)
+        self.top_bar_expand.setVisible(self._top_bar_collapsed)
+        self._position_top_bar_expand()
+
     def __init__(
         self,
         inbox_service: InboxService,
@@ -48,10 +56,12 @@ class MainWindow(QMainWindow):
         gemini_client=None,
         project_service: ProjectService | None = None,
         cloud_sync_service=None,
+        database_sync_service=None,
     ):
         super().__init__()
         self.setWindowTitle("Creator Workspace")
         self.resize(1280, 800)
+        self._top_bar_collapsed = False
         self.search_service = search_service or SearchService(inbox_service.session_factory)
         self.project_service = project_service or ProjectService(inbox_service.session_factory)
         self._page_dependencies = dict(
@@ -62,6 +72,7 @@ class MainWindow(QMainWindow):
             settings=settings, app_setting_service=app_setting_service,
             secret_store=secret_store, gemini_client=gemini_client,
             cloud_sync_service=cloud_sync_service,
+            database_sync_service=database_sync_service,
         )
         self.detached_windows = []
         self.runner = WorkflowRunner(
@@ -79,9 +90,10 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         top_bar = QWidget()
+        self.top_bar = top_bar
         top_bar.setObjectName("topBar")
         top_layout = QHBoxLayout(top_bar)
-        top_layout.setContentsMargins(14, 6, 10, 6)
+        top_layout.setContentsMargins(12, 3, 8, 3)
         brand = QLabel("Creator Workspace")
         brand.setObjectName("brand")
         top_layout.addWidget(brand)
@@ -109,6 +121,12 @@ class MainWindow(QMainWindow):
         shortcut_help.setObjectName("secondaryButton")
         shortcut_help.clicked.connect(self.show_shortcut_help)
         top_layout.addWidget(shortcut_help)
+        self.top_bar_toggle = QToolButton()
+        self.top_bar_toggle.setText("▲")
+        self.top_bar_toggle.setObjectName("secondaryButton")
+        self.top_bar_toggle.setToolTip("收起顶部导航")
+        self.top_bar_toggle.setFixedSize(30, 28)
+        top_layout.addWidget(self.top_bar_toggle)
         self.stack = QStackedWidget()
         self.dashboard = DashboardPage(inbox_service)
         self.inbox = InboxPage(
@@ -125,6 +143,7 @@ class MainWindow(QMainWindow):
             theme_manager, settings, app_setting_service, secret_store, gemini_client,
             self.search_service, job_service,
             cloud_sync_service,
+            database_sync_service,
         )
         pages = (
             self.dashboard,
@@ -139,6 +158,12 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         layout.addWidget(top_bar)
         layout.addWidget(self.stack, 1)
+        self.top_bar_expand = QToolButton(central)
+        self.top_bar_expand.setText("▼")
+        self.top_bar_expand.setToolTip("展开顶部导航")
+        self.top_bar_expand.setFixedSize(30, 28)
+        self.top_bar_expand.hide()
+        self.top_bar_expand.clicked.connect(self.toggle_top_bar)
         self.setCentralWidget(central)
         self.navigation.currentChanged.connect(self._navigate)
         self.inbox.changed.connect(self.dashboard.refresh)
@@ -153,6 +178,7 @@ class MainWindow(QMainWindow):
         self.long_notes.settings_requested.connect(lambda: self.navigation.setCurrentIndex(6))
         self.navigation.setCurrentIndex(0)
         self.detach_button.clicked.connect(self.open_current_in_new_window)
+        self.top_bar_toggle.clicked.connect(self.toggle_top_bar)
         self.search_dialog = SearchResultsDialog(self)
         self.search_dialog.result_open_requested.connect(self._open_search_result)
         self.search_timer = QTimer(self)
@@ -163,6 +189,15 @@ class MainWindow(QMainWindow):
         self.global_search.returnPressed.connect(self._perform_global_search)
         self._install_shortcuts()
         QApplication.instance().installEventFilter(self)
+
+    def _position_top_bar_expand(self) -> None:
+        if hasattr(self, "top_bar_expand"):
+            self.top_bar_expand.move(max(4, self.centralWidget().width() - 36), 4)
+            self.top_bar_expand.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._position_top_bar_expand()
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.Wheel and isinstance(watched, (QTextEdit, QPlainTextEdit)) and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -331,7 +366,7 @@ class MainWindow(QMainWindow):
             return page
         if index == 4: return ProjectsPage(self.project_service, d["app_setting_service"], d["gemini_client"], d["job_service"])
         if index == 5: return JobsPage(d["job_service"], self.runner)
-        return SettingsPage(d["theme_manager"], d["settings"], d["app_setting_service"], d["secret_store"], d["gemini_client"], self.search_service, d["job_service"], d["cloud_sync_service"])
+        return SettingsPage(d["theme_manager"], d["settings"], d["app_setting_service"], d["secret_store"], d["gemini_client"], self.search_service, d["job_service"], d["cloud_sync_service"], d["database_sync_service"])
 
     def _confirm_current(self) -> None:
         index = self.navigation.currentIndex()

@@ -16,6 +16,18 @@ class Settings(BaseSettings):
         default=Path("data"),
         validation_alias=AliasChoices("CREATOR_WORKSPACE_DATA_DIR", "DATA_DIR"),
     )
+    database_file: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "CREATOR_WORKSPACE_DATABASE_PATH", "DATABASE_PATH"
+        ),
+    )
+    database_sync_dir: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "CREATOR_WORKSPACE_DATABASE_SYNC_DIR", "DATABASE_SYNC_DIR"
+        ),
+    )
     log_level: str = Field(
         default="INFO", validation_alias=AliasChoices("CREATOR_WORKSPACE_LOG_LEVEL", "LOG_LEVEL")
     )
@@ -31,7 +43,7 @@ class Settings(BaseSettings):
 
     @property
     def database_path(self) -> Path:
-        return self.data_dir / "database" / "creator_workspace.db"
+        return self.database_file or self.data_dir / "database" / "creator_workspace.db"
 
     @property
     def log_path(self) -> Path:

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QItemSelection, Qt, QThreadPool, Signal
+from PySide6.QtCore import QDateTime, QItemSelection, Qt, QThreadPool, Signal, QEvent
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateTimeEdit, QFileDialog, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QTabWidget, QTableView,
-    QTextEdit, QVBoxLayout, QWidget, QHeaderView,
+    QTextEdit, QVBoxLayout, QWidget, QHeaderView, QToolButton, QSizePolicy,
 )
 
 from creator_workspace.services.fragment_service import FragmentService
@@ -15,7 +15,7 @@ from creator_workspace.services.note_segmentation_service import NoteSegmentatio
 from creator_workspace.services.source_document_service import SourceDocumentService
 from creator_workspace.services.summary_service import SummaryService
 from creator_workspace.ui.models import FragmentTableModel
-from creator_workspace.ui.widgets import vertical_text_splitter
+from creator_workspace.ui.widgets import labeled_text_panel
 from creator_workspace.workers.workflow_runner import WorkflowRunner
 
 
@@ -48,6 +48,8 @@ class LongNotesPage(QWidget):
         self.search_service = search_service
         self.current_document_id: int | None = None
         self.current_fragment_id: int | None = None
+        self._fragment_list_collapsed = False
+        self._review_toolbar_collapsed = False
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 5, 8, 8)
         self.page_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -133,6 +135,25 @@ class LongNotesPage(QWidget):
 
         review_tab = QWidget()
         review_layout = QVBoxLayout(review_tab)
+        review_layout.setContentsMargins(6, 5, 6, 6)
+        review_layout.setSpacing(4)
+        self.review_tab = review_tab
+        review_tab.installEventFilter(self)
+        self.toggle_list_button = QToolButton(review_tab)
+        self.toggle_list_button.setText("◀")
+        self.toggle_list_button.setToolTip("收起片段列表")
+        self.toggle_list_button.setFixedSize(28, 28)
+        self.toggle_list_button.setObjectName("overlayCollapseButton")
+        self.toggle_review_toolbar_button = QToolButton(review_tab)
+        self.toggle_review_toolbar_button.setText("▲")
+        self.toggle_review_toolbar_button.setToolTip("收起审核工具栏")
+        self.toggle_review_toolbar_button.setFixedSize(28, 28)
+        self.toggle_review_toolbar_button.setObjectName("overlayCollapseButton")
+        self.review_toolbar = QWidget()
+        self.review_toolbar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        review_toolbar_layout = QVBoxLayout(self.review_toolbar)
+        review_toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        review_toolbar_layout.setSpacing(4)
         fragment_search = QHBoxLayout()
         self.fragment_search_edit = QLineEdit()
         self.fragment_search_edit.setPlaceholderText("仅搜索当前笔记的候选片段")
@@ -141,7 +162,7 @@ class LongNotesPage(QWidget):
         for label, value in (("全部审核状态", ""), ("待审核", "pending"), ("已接受", "accepted")):
             self.fragment_status_filter.addItem(label, value)
         fragment_search.addWidget(self.fragment_search_edit, 1); fragment_search.addWidget(self.fragment_status_filter)
-        review_layout.addLayout(fragment_search)
+        review_toolbar_layout.addLayout(fragment_search)
         batch = QHBoxLayout()
         self.batch_accept_button = QPushButton("批量接受")
         self.batch_summary_button = QPushButton("批量生成摘要")
@@ -152,9 +173,13 @@ class LongNotesPage(QWidget):
             self.batch_accept_button, self.batch_summary_button, self.batch_inbox_button,
             self.batch_idea_button, self.batch_discard_button,
         ):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             batch.addWidget(button)
-        review_layout.addLayout(batch)
+        batch.addStretch()
+        review_toolbar_layout.addLayout(batch)
+        review_layout.addWidget(self.review_toolbar, 0)
         splitter = QSplitter()
+        self.review_splitter = splitter
         self.table = QTableView()
         self.model = FragmentTableModel()
         self.table.setModel(self.model)
@@ -171,49 +196,90 @@ class LongNotesPage(QWidget):
         fragment_header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         splitter.addWidget(self.table)
         detail = QWidget()
+        self.fragment_detail = detail
         detail_layout = QVBoxLayout(detail)
-        form = QFormLayout()
+        detail_layout.setContentsMargins(6, 0, 0, 0)
+        detail_layout.setSpacing(4)
+        metadata_row = QHBoxLayout()
+        metadata_row.setContentsMargins(0, 0, 0, 0)
+        metadata_row.setSpacing(18)
+        edit_metadata = QFormLayout()
+        edit_metadata.setVerticalSpacing(3)
         self.fragment_title = QLineEdit()
         self.fragment_type = QComboBox()
         self.fragment_type.addItems(self.TYPES)
         self.review_status = QLabel("—")
         self.duplicate_label = QLabel("")
         self.duplicate_label.setProperty("role", "warning")
-        form.addRow("建议标题", self.fragment_title)
-        form.addRow("建议类型", self.fragment_type)
-        form.addRow("审核状态", self.review_status)
-        form.addRow("去重提示", self.duplicate_label)
-        detail_layout.addLayout(form)
+        edit_metadata.addRow("建议标题", self.fragment_title)
+        edit_metadata.addRow("建议类型", self.fragment_type)
+        status_metadata = QFormLayout()
+        status_metadata.setVerticalSpacing(3)
+        status_metadata.addRow("审核状态", self.review_status)
+        status_metadata.addRow("去重提示", self.duplicate_label)
+        metadata_row.addLayout(edit_metadata, 1)
+        metadata_row.addLayout(status_metadata, 1)
+        detail_layout.addLayout(metadata_row)
         self.fragment_raw = QTextEdit()
         self.fragment_raw.setReadOnly(True)
         self.fragment_context = QTextEdit()
         self.fragment_context.setReadOnly(True)
         self.fragment_edited = QTextEdit()
         self.fragment_summary = QTextEdit()
-        self.fragment_text_splitter = vertical_text_splitter(
-            [("原始片段（只读）", self.fragment_raw), ("来源上下文（只读）", self.fragment_context),
-             ("可编辑版本", self.fragment_edited), ("简短摘要", self.fragment_summary)],
-            [180, 100, 180, 130],
-        )
-        detail_layout.addWidget(self.fragment_text_splitter, 1)
-        actions1 = QHBoxLayout()
         self.fragment_save = QPushButton("保存修改")
         self.accept_button = QPushButton("接受")
         self.discard_button = QPushButton("放弃")
         self.restore_button = QPushButton("恢复原文")
-        for button in (self.fragment_save, self.accept_button, self.discard_button, self.restore_button):
-            actions1.addWidget(button)
-        detail_layout.addLayout(actions1)
-        actions2 = QHBoxLayout()
         self.merge_up = QPushButton("向上合并")
         self.merge_down = QPushButton("向下合并")
         self.split_button = QPushButton("在光标处拆分")
-        for button in (self.merge_up, self.merge_down, self.split_button):
-            actions2.addWidget(button)
-        detail_layout.addLayout(actions2)
+        edit_actions = QVBoxLayout()
+        edit_actions.setSpacing(4)
+        for button in (
+            self.fragment_save, self.accept_button, self.discard_button, self.restore_button,
+            self.merge_up, self.merge_down, self.split_button,
+        ):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            button.setMaximumWidth(112)
+            edit_actions.addWidget(button)
+        edit_actions.addStretch()
+        editable_panel = QWidget()
+        editable_layout = QVBoxLayout(editable_panel)
+        editable_layout.setContentsMargins(0, 0, 0, 0)
+        editable_layout.setSpacing(3)
+        editable_layout.addWidget(QLabel("可编辑版本"))
+        editable_body = QHBoxLayout()
+        editable_body.setContentsMargins(0, 0, 0, 0)
+        editable_body.setSpacing(5)
+        editable_body.addWidget(self.fragment_edited, 1)
+        editable_body.addLayout(edit_actions)
+        editable_layout.addLayout(editable_body, 1)
+        self.fragment_text_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.fragment_text_splitter.setChildrenCollapsible(False)
+        self.fragment_text_splitter.setHandleWidth(7)
+        self.fragment_left_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.fragment_left_splitter.setChildrenCollapsible(False)
+        self.fragment_left_splitter.setHandleWidth(7)
+        self.fragment_left_splitter.addWidget(labeled_text_panel("原始片段（只读）", self.fragment_raw))
+        self.fragment_left_splitter.addWidget(labeled_text_panel("来源上下文（只读）", self.fragment_context))
+        self.fragment_left_splitter.setSizes([320, 220])
+        self.fragment_right_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.fragment_right_splitter.setChildrenCollapsible(False)
+        self.fragment_right_splitter.setHandleWidth(7)
+        self.fragment_right_splitter.addWidget(editable_panel)
+        self.fragment_right_splitter.addWidget(labeled_text_panel("简短摘要", self.fragment_summary))
+        self.fragment_right_splitter.setSizes([410, 130])
+        self.fragment_text_splitter.addWidget(self.fragment_left_splitter)
+        self.fragment_text_splitter.addWidget(self.fragment_right_splitter)
+        self.fragment_text_splitter.setStretchFactor(0, 2)
+        self.fragment_text_splitter.setStretchFactor(1, 3)
+        self.fragment_text_splitter.setSizes([420, 650])
+        detail_layout.addWidget(self.fragment_text_splitter, 1)
         splitter.addWidget(detail)
-        splitter.setSizes([700, 580])
-        review_layout.addWidget(splitter)
+        splitter.setCollapsible(0, True)
+        splitter.setCollapsible(1, False)
+        splitter.setSizes([560, 900])
+        review_layout.addWidget(splitter, 1)
         self.tabs.addTab(review_tab, "2. 审核与转换")
 
         self.new_button.clicked.connect(self.new_document)
@@ -238,6 +304,8 @@ class LongNotesPage(QWidget):
         self.batch_summary_button.clicked.connect(self.batch_summary)
         self.batch_inbox_button.clicked.connect(self.batch_to_inbox)
         self.batch_idea_button.clicked.connect(self.batch_to_idea)
+        self.toggle_list_button.clicked.connect(self.toggle_fragment_list)
+        self.toggle_review_toolbar_button.clicked.connect(self.toggle_review_toolbar)
         self.runner.changed.connect(self._job_changed)
         self.batch_finished.connect(self._batch_finished)
         self.search_edit.textChanged.connect(self.refresh_documents)
@@ -247,6 +315,39 @@ class LongNotesPage(QWidget):
         self._set_fragment_enabled(False)
         self._install_shortcuts()
         self._update_action_state()
+        self._position_review_overlays()
+
+    def toggle_fragment_list(self) -> None:
+        self._fragment_list_collapsed = not self._fragment_list_collapsed
+        self.table.setVisible(not self._fragment_list_collapsed)
+        if not self._fragment_list_collapsed:
+            self.review_splitter.setSizes([560, 900])
+        self.toggle_list_button.setText("▶" if self._fragment_list_collapsed else "◀")
+        self.toggle_list_button.setToolTip(
+            "展开片段列表" if self._fragment_list_collapsed else "收起片段列表"
+        )
+
+    def toggle_review_toolbar(self) -> None:
+        self._review_toolbar_collapsed = not self._review_toolbar_collapsed
+        self.review_toolbar.setVisible(not self._review_toolbar_collapsed)
+        self.toggle_review_toolbar_button.setText("▼" if self._review_toolbar_collapsed else "▲")
+        self.toggle_review_toolbar_button.setToolTip(
+            "展开审核工具栏" if self._review_toolbar_collapsed else "收起审核工具栏"
+        )
+        self._position_review_overlays()
+
+    def _position_review_overlays(self) -> None:
+        if not hasattr(self, "review_tab"):
+            return
+        self.toggle_list_button.move(8, 7)
+        self.toggle_review_toolbar_button.move(max(40, self.review_tab.width() - 36), 7)
+        self.toggle_list_button.raise_()
+        self.toggle_review_toolbar_button.raise_()
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "review_tab", None) and event.type() == QEvent.Type.Resize:
+            self._position_review_overlays()
+        return super().eventFilter(watched, event)
 
     def _install_shortcuts(self) -> None:
         self._shortcuts = []

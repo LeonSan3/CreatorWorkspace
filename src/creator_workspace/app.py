@@ -16,6 +16,7 @@ from creator_workspace.services.secret_store import KeyringSecretStore
 from creator_workspace.services.search_service import SearchService
 from creator_workspace.services.project_service import ProjectService
 from creator_workspace.services.cloud_sync_service import CloudSyncService
+from creator_workspace.services.database_sync_service import DatabaseSyncService
 from creator_workspace.integrations.gemini.client import GeminiClient
 from creator_workspace.services.fragment_service import FragmentService
 from creator_workspace.services.note_segmentation_service import (
@@ -51,6 +52,7 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     search_service = SearchService(factory)
     project_service = ProjectService(factory)
     cloud_sync_service = CloudSyncService(factory)
+    database_sync_service = DatabaseSyncService(engine, settings.database_path)
     default_model = settings.gemini_model
     def resolve_model(key: str) -> str:
         configured = app_setting_service.get(key, "") or ""
@@ -91,4 +93,5 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
         gemini_client=gemini_client,
         project_service=project_service,
         cloud_sync_service=cloud_sync_service,
+        database_sync_service=database_sync_service,
     )

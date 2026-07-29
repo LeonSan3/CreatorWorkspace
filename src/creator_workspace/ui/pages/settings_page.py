@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 from PySide6.QtCore import Signal, QThreadPool
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QVBoxLayout, QWidget, QFileDialog,
+    QMessageBox, QPushButton, QVBoxLayout, QWidget, QFileDialog, QScrollArea,
+    QSizePolicy, QFrame,
 )
 
 from creator_workspace.core.config import Settings
+from creator_workspace.services.database_sync_service import update_env_paths
 from creator_workspace.ui.theme_manager import ThemeManager
 
 
@@ -19,7 +22,7 @@ class SettingsPage(QWidget):
     def __init__(
         self, theme_manager: ThemeManager, settings: Settings,
         app_settings=None, secret_store=None, gemini_client=None, search_service=None,
-        job_service=None, cloud_sync_service=None,
+        job_service=None, cloud_sync_service=None, database_sync_service=None,
     ):
         super().__init__()
         self.theme_manager = theme_manager
@@ -29,7 +32,17 @@ class SettingsPage(QWidget):
         self.search_service = search_service
         self.job_service = job_service
         self.cloud_sync_service = cloud_sync_service
-        layout = QVBoxLayout(self)
+        self.database_sync_service = database_sync_service
+        self.settings = settings
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        scroll.setWidget(content)
+        outer_layout.addWidget(scroll)
         title = QLabel("Settings")
         title.setObjectName("pageTitle")
         layout.addWidget(title)
@@ -56,6 +69,7 @@ class SettingsPage(QWidget):
         self.test_button = QPushButton("测试连接")
         self.models_button = QPushButton("刷新可用模型")
         for button in (self.save_key_button, self.delete_key_button, self.test_button, self.models_button): key_actions.addWidget(button)
+        key_actions.addStretch()
         ai_form.addRow("操作", key_actions)
         self.ai_status = QLabel("未配置")
         self.ai_status.setProperty("role", "secondary")
@@ -69,6 +83,7 @@ class SettingsPage(QWidget):
         ai_form.addRow("长笔记拆分模型", self.segmentation_model)
         ai_form.addRow("标题生成模型", self.title_model)
         self.save_models_button = QPushButton("保存模型配置")
+        self.save_models_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         ai_form.addRow("", self.save_models_button)
         layout.addWidget(ai)
 
@@ -78,6 +93,39 @@ class SettingsPage(QWidget):
         self.reindex_status = QLabel("索引由数据库自动同步")
         maintenance_form.addRow(self.reindex_button, self.reindex_status)
         layout.addWidget(maintenance)
+
+        database_sync = QGroupBox("Database storage & sync / 数据库存储与同步")
+        database_form = QFormLayout(database_sync)
+        database_row = QHBoxLayout()
+        self.database_path = QLineEdit(str(settings.database_path.resolve()))
+        self.database_browse = QPushButton("选择…")
+        database_row.addWidget(self.database_path, 1)
+        database_row.addWidget(self.database_browse)
+        database_form.addRow("本地数据库", database_row)
+        database_form.addRow("默认路径", QLabel(str((settings.data_dir / "database" / "creator_workspace.db").resolve())))
+        sync_row = QHBoxLayout()
+        self.database_sync_path = QLineEdit(
+            str(settings.database_sync_dir.resolve()) if settings.database_sync_dir else ""
+        )
+        self.database_sync_path.setPlaceholderText("例如 Google Drive/CreatorWorkspace")
+        self.database_sync_browse = QPushButton("选择…")
+        sync_row.addWidget(self.database_sync_path, 1)
+        sync_row.addWidget(self.database_sync_browse)
+        database_form.addRow("云盘同步目录", sync_row)
+        database_actions = QHBoxLayout()
+        self.database_configure = QPushButton("Configure / 保存路径")
+        self.database_push = QPushButton("Push 本地 → 云端")
+        self.database_pull = QPushButton("Pull 云端 → 本地")
+        self.database_sync = QPushButton("双向同步")
+        for button in (self.database_configure, self.database_sync, self.database_push, self.database_pull):
+            database_actions.addWidget(button)
+        database_actions.addStretch()
+        database_form.addRow("操作", database_actions)
+        self.database_sync_status = QLabel("Push/Pull 同步完整数据库；Pull 前会自动备份本地数据库")
+        self.database_sync_status.setWordWrap(True)
+        database_form.addRow("状态", self.database_sync_status)
+        layout.addWidget(database_sync)
+
         cloud = QGroupBox("Cloud folder sync / 云盘文件夹同步")
         cloud_form = QFormLayout(cloud)
         self.cloud_provider = QComboBox()
@@ -88,6 +136,7 @@ class SettingsPage(QWidget):
         cloud_form.addRow("服务", self.cloud_provider); cloud_form.addRow("本地同步目录", path_row)
         cloud_actions = QHBoxLayout(); self.cloud_save = QPushButton("保存配置"); self.cloud_import = QPushButton("从云盘导入"); self.cloud_export = QPushButton("导出到云盘")
         for button in (self.cloud_save, self.cloud_import, self.cloud_export): cloud_actions.addWidget(button)
+        cloud_actions.addStretch()
         cloud_form.addRow("操作", cloud_actions)
         self.cloud_status = QLabel("手动导入/导出；不会自动覆盖内容")
         cloud_form.addRow("状态", self.cloud_status); layout.addWidget(cloud)
@@ -106,6 +155,12 @@ class SettingsPage(QWidget):
         self.models_button.clicked.connect(lambda: self._run_gemini("models"))
         self.save_models_button.clicked.connect(self._save_models)
         self.reindex_button.clicked.connect(self._reindex)
+        self.database_browse.clicked.connect(self._browse_database_file)
+        self.database_sync_browse.clicked.connect(self._browse_database_sync_folder)
+        self.database_configure.clicked.connect(self._configure_database_paths)
+        self.database_push.clicked.connect(self._push_database)
+        self.database_pull.clicked.connect(self._pull_database)
+        self.database_sync.clicked.connect(self._sync_database)
         self.cloud_browse.clicked.connect(self._browse_cloud_folder)
         self.cloud_save.clicked.connect(self._save_cloud_config)
         self.cloud_import.clicked.connect(lambda: self._run_cloud_sync("sync_import"))
@@ -118,6 +173,9 @@ class SettingsPage(QWidget):
             if index >= 0: self.cloud_provider.setCurrentIndex(index)
         if not self.cloud_sync_service:
             self.cloud_import.setEnabled(False); self.cloud_export.setEnabled(False)
+        if not self.database_sync_service:
+            self.database_push.setEnabled(False); self.database_pull.setEnabled(False); self.database_sync.setEnabled(False)
+        self._compact_action_buttons()
 
     @staticmethod
     def _model_combo(inherit=False):
@@ -218,6 +276,158 @@ class SettingsPage(QWidget):
     def _browse_cloud_folder(self):
         path = QFileDialog.getExistingDirectory(self, "选择 OneDrive / Google Drive 同步目录", self.cloud_path.text())
         if path: self.cloud_path.setText(path)
+
+    def _compact_action_buttons(self):
+        buttons = (
+            self.save_key_button, self.delete_key_button, self.test_button, self.models_button,
+            self.save_models_button, self.reindex_button, self.database_configure,
+            self.database_sync, self.database_push, self.database_pull, self.cloud_save,
+            self.cloud_import, self.cloud_export,
+        )
+        for button in buttons:
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def _browse_database_file(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "选择本地数据库文件",
+            self.database_path.text(),
+            "SQLite database (*.db)",
+        )
+        if path:
+            self.database_path.setText(path)
+
+    def _browse_database_sync_folder(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "选择 Google Drive / OneDrive 同步目录", self.database_sync_path.text()
+        )
+        if path:
+            self.database_sync_path.setText(path)
+
+    def _database_paths(self) -> tuple[Path, Path] | None:
+        database_text = self.database_path.text().strip()
+        sync_text = self.database_sync_path.text().strip()
+        if not database_text or not sync_text:
+            self.database_sync_status.setText("请同时设置本地数据库路径和云盘同步目录")
+            return None
+        database_path = Path(database_text).expanduser().resolve()
+        sync_dir = Path(sync_text).expanduser().resolve()
+        if database_path.suffix.lower() != ".db":
+            self.database_sync_status.setText("本地数据库路径必须以 .db 结尾")
+            return None
+        if database_path == sync_dir / "creator_workspace.db":
+            self.database_sync_status.setText("本地数据库与云端数据库不能是同一个文件")
+            return None
+        return database_path, sync_dir
+
+    def _configure_database_paths(self):
+        paths = self._database_paths()
+        if not paths:
+            return
+        database_path, sync_dir = paths
+        sync_dir.mkdir(parents=True, exist_ok=True)
+        env_path = update_env_paths(database_path, sync_dir)
+        restart = database_path != self.settings.database_path.resolve()
+        message = f"路径已保存到 {env_path}"
+        if restart:
+            message += "；本地数据库路径将在重启程序后生效"
+        self.database_sync_status.setText(message)
+
+    def _push_database(self):
+        paths = self._database_paths()
+        if not paths or not self.database_sync_service:
+            return
+        database_path, sync_dir = paths
+        if database_path != self.settings.database_path.resolve():
+            self.database_sync_status.setText("数据库路径已改变，请先保存路径并重启程序，再执行 Push")
+            return
+        cloud_file = self.database_sync_service.cloud_database_path(sync_dir)
+        if cloud_file.exists() and cloud_file.stat().st_mtime > self.settings.database_path.stat().st_mtime:
+            answer = QMessageBox.question(
+                self,
+                "云端数据库较新",
+                "云端数据库的修改时间比本地新。仍要用本地数据库覆盖云端吗？",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self._configure_database_paths()
+            result = self.database_sync_service.push(sync_dir)
+            self.database_sync_status.setText(f"Push 完成：{result.destination}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Push 失败", str(exc))
+            self.database_sync_status.setText(f"Push 失败：{exc}")
+
+    def _pull_database(self):
+        paths = self._database_paths()
+        if not paths or not self.database_sync_service:
+            return
+        database_path, sync_dir = paths
+        if database_path != self.settings.database_path.resolve():
+            self.database_sync_status.setText("数据库路径已改变，请先保存路径并重启程序，再执行 Pull")
+            return
+        cloud_file = self.database_sync_service.cloud_database_path(sync_dir)
+        if not cloud_file.exists():
+            self.database_sync_status.setText(f"云端数据库不存在：{cloud_file}")
+            return
+        answer = QMessageBox.question(
+            self,
+            "确认 Pull 数据库",
+            "这会用云端数据库覆盖当前本地数据库，并先自动创建本地备份。继续吗？",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._configure_database_paths()
+            result = self.database_sync_service.pull(sync_dir)
+            backup = f"；备份：{result.backup}" if result.backup else ""
+            self.database_sync_status.setText(f"Pull 完成{backup}。请立即重启程序加载全部数据。")
+            QMessageBox.information(self, "Pull 完成", "数据库已更新。请重启 Creator Workspace。")
+        except Exception as exc:
+            QMessageBox.warning(self, "Pull 失败", str(exc))
+            self.database_sync_status.setText(f"Pull 失败：{exc}")
+
+    def _sync_database(self):
+        paths = self._database_paths()
+        if not paths or not self.database_sync_service:
+            return
+        database_path, sync_dir = paths
+        if database_path != self.settings.database_path.resolve():
+            self.database_sync_status.setText("数据库路径已改变，请先保存路径并重启程序，再执行同步")
+            return
+        try:
+            self._configure_database_paths()
+            result = self.database_sync_service.sync(sync_dir)
+            self.database_sync_status.setText(result.message)
+            if result.status != "conflict":
+                if result.status == "pulled":
+                    QMessageBox.information(self, "同步完成", "已采用云端版本。请重启 Creator Workspace。")
+                return
+
+            dialog = QMessageBox(self)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setWindowTitle("发现数据库冲突")
+            dialog.setText("本地和云端在上次同步后都发生了变化。两个版本均已安全保留。")
+            dialog.setInformativeText(
+                f"本地副本：{result.local_conflict_copy}\n云端副本：{result.cloud_conflict_copy}\n\n"
+                "SQLite 整库无法安全自动合并，请选择要继续使用的版本。"
+            )
+            local_button = dialog.addButton("采用本地并上传", QMessageBox.ButtonRole.AcceptRole)
+            cloud_button = dialog.addButton("采用云端并下载", QMessageBox.ButtonRole.DestructiveRole)
+            keep_button = dialog.addButton("暂时保留两份", QMessageBox.ButtonRole.RejectRole)
+            dialog.exec()
+            if dialog.clickedButton() is local_button:
+                self.database_sync_service.push(sync_dir)
+                self.database_sync_status.setText("冲突已解决：采用本地版本；冲突副本仍保留")
+            elif dialog.clickedButton() is cloud_button:
+                self.database_sync_service.pull(sync_dir)
+                self.database_sync_status.setText("冲突已解决：采用云端版本；请重启程序")
+                QMessageBox.information(self, "同步完成", "已采用云端版本。请重启 Creator Workspace。")
+            elif dialog.clickedButton() is keep_button:
+                self.database_sync_status.setText("冲突尚未解决；两个版本已保存在云盘 conflicts 目录")
+        except Exception as exc:
+            QMessageBox.warning(self, "双向同步失败", str(exc))
+            self.database_sync_status.setText(f"双向同步失败：{exc}")
 
     def _save_cloud_config(self):
         if not self.app_settings: return

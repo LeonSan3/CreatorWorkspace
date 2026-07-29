@@ -196,6 +196,8 @@ MediaSmartIndex 继续独立负责媒体分析和索引生成。Creator Workspac
 
 ## 项目创作与多设备文件同步
 
+Settings 的“数据库存储与同步”区域提供两条独立路径：本地 SQLite 数据库路径，以及由 Google Drive、OneDrive 等桌面客户端负责同步的本地云盘目录。Configure 将路径写入 `.env`；数据库路径变更需重启程序后生效。Push 会生成一致的数据库快照并写入云盘目录下的 `creator_workspace.db`，Pull 会先校验云端数据库、备份当前本地数据库，再覆盖本地文件。双向同步会根据上次成功同步的内容指纹判断方向；如果本地和云端都发生变化，会在云盘的 `conflicts/` 中保留两个数据库副本，再让用户选择采用本地、采用云端或暂时保留两份。Pull 完成后应立即重启程序。
+
 Projects 提供项目概览、剧本正文、分镜设计和场景参考四个工作区。所有多行文本框支持 `Ctrl + 鼠标滚轮` 调整字号。
 
 Settings 中可选择 OneDrive、Google Drive Desktop 或其他已同步到本机的目录。同步采用显式操作：

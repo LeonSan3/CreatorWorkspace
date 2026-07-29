@@ -233,7 +233,7 @@ class FragmentSummaryRunnable(QRunnable):
             self.jobs.start(self.job_id)
             self.jobs.update_progress(self.job_id, 20)
             self.notify(self.job_id, self.fragment_id)
-            result = self.summary.summarize(fragment.effective_text)
+            result = self.summary.summarize_note_fragment(fragment.effective_text)
             if self.jobs.is_cancel_requested(self.job_id):
                 self.jobs.cancel(self.job_id)
             else:

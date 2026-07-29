@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QHeaderView, QMessageBox, QSizePolicy, QTabBar,
+    QScrollArea,
 )
 
 from creator_workspace.services.idea_service import IdeaService
@@ -193,6 +194,23 @@ def test_dark_theme_switch_keeps_all_main_pages_styled(services, tmp_path):
     app.processEvents()
 
 
+def test_settings_actions_are_compact_and_page_scrolls(services, tmp_path):
+    app, window, _item = make_window(services, tmp_path)
+    page = window.settings_page
+    assert page.findChild(QScrollArea) is not None
+    for button in (
+        page.save_key_button,
+        page.save_models_button,
+        page.database_configure,
+        page.database_sync,
+        page.database_push,
+        page.database_pull,
+    ):
+        assert button.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Fixed
+    window.close()
+    app.processEvents()
+
+
 def test_top_navigation_ideas_layout_and_keyboard_shortcuts(services, tmp_path):
     app, window, _item = make_window(services, tmp_path)
     assert isinstance(window.navigation, QTabBar)
@@ -206,6 +224,13 @@ def test_top_navigation_ideas_layout_and_keyboard_shortcuts(services, tmp_path):
     assert {shortcut.key().toString() for shortcut in window.ideas._shortcuts} >= {
         "Del", "Return", "Ctrl+Shift+A"
     }
+    stack_height = window.stack.height()
+    window.top_bar_toggle.click(); app.processEvents()
+    assert window.top_bar.isHidden()
+    assert not window.top_bar_expand.isHidden()
+    assert window.stack.height() > stack_height
+    window.top_bar_expand.click(); app.processEvents()
+    assert not window.navigation.isHidden()
     window.close()
     app.processEvents()
 
@@ -261,7 +286,25 @@ def test_long_notes_can_keep_and_switch_multiple_processing_documents(services, 
     assert page.current_document_id == second.id
     assert page.page_splitter.orientation() == Qt.Orientation.Vertical
     assert page.page_splitter.isCollapsible(0)
-    assert page.fragment_text_splitter.count() == 4
+    assert page.fragment_text_splitter.orientation() == Qt.Orientation.Horizontal
+    assert page.fragment_text_splitter.count() == 2
+    assert page.fragment_left_splitter.count() == 2
+    assert page.fragment_right_splitter.count() == 2
+    window.navigation.setCurrentIndex(2); app.processEvents()
+    page.tabs.setCurrentIndex(1); app.processEvents()
+    page.toggle_list_button.click(); app.processEvents()
+    assert page.table.isHidden()
+    assert page.toggle_list_button.text() == "▶"
+    page.toggle_list_button.click(); app.processEvents()
+    assert not page.table.isHidden()
+    page.toggle_review_toolbar_button.click(); app.processEvents()
+    assert page.review_toolbar.isHidden()
+    page.toggle_review_toolbar_button.click(); app.processEvents()
+    assert not page.review_toolbar.isHidden()
+    assert page.review_toolbar.height() < page.review_splitter.height() // 2
+    assert page.fragment_save.x() > page.fragment_edited.x()
+    assert page.fragment_title.width() < page.fragment_detail.width() * 0.55
+    assert page.review_status.x() > page.fragment_title.x()
     page.page_splitter.setSizes([0, 900]); app.processEvents()
     assert page.page_splitter.sizes()[0] == 0
     window.close(); app.processEvents()

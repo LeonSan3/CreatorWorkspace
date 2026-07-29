@@ -103,7 +103,7 @@ class ThemeManager(QObject):
         #topBar {{ background: {c.navigation}; border-bottom: 1px solid {c.border}; }}
         #brand {{ background: transparent; color: #ffffff; font-size: 17px; font-weight: 700; padding-right: 18px; }}
         #topNavigation {{ background: transparent; }}
-        #topNavigation::tab {{ background: transparent; color: #c8d2da; border: 0; padding: 10px 14px; margin: 0 2px; }}
+        #topNavigation::tab {{ background: transparent; color: #c8d2da; border: 0; padding: 7px 12px; margin: 0 2px; }}
         #topNavigation::tab:hover {{ background: {c.border}; color: #ffffff; border-radius: 5px; }}
         #topNavigation::tab:selected {{ background: {c.accent}; color: #ffffff; border-radius: 5px; }}
         #secondaryButton {{ background: transparent; border-color: {c.border}; color: #dce5ed; }}
@@ -116,6 +116,10 @@ class ThemeManager(QObject):
         QPushButton:hover {{ background: {c.accent_hover}; }}
         QPushButton:focus {{ border: 2px solid {c.warning}; }}
         QPushButton:disabled {{ background: {c.disabled}; border-color: {c.disabled}; color: {c.window_background}; }}
+        QToolButton {{ background: {c.elevated_background}; color: {c.secondary_text}; border: 1px solid {c.border}; border-radius: 5px; padding: 3px; }}
+        QToolButton:hover {{ background: {c.selection}; color: {c.primary_text}; }}
+        QToolButton#overlayCollapseButton {{ background: rgba(37, 44, 51, 120); color: rgba(237, 242, 245, 150); border-color: rgba(59, 70, 80, 120); }}
+        QToolButton#overlayCollapseButton:hover {{ background: rgba(69, 166, 213, 210); color: #ffffff; }}
         QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateTimeEdit, QSpinBox {{ background: {c.panel_background}; color: {c.primary_text}; border: 1px solid {c.border}; border-radius: 5px; padding: 6px; selection-background-color: {c.selection}; }}
         QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 2px solid {c.accent}; }}
         QTableView, QListView, QListWidget, QTreeView {{ background: {c.panel_background}; alternate-background-color: {c.elevated_background}; color: {c.primary_text}; border: 1px solid {c.border}; gridline-color: {c.border}; selection-background-color: {c.selection}; selection-color: {c.primary_text}; }}
