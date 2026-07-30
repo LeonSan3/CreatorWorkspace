@@ -92,3 +92,46 @@ def test_update_env_paths_preserves_other_settings(tmp_path: Path):
     assert "WHISPER_DEVICE=cpu" in content
     assert "CREATOR_WORKSPACE_DATABASE_PATH=" in content
     assert "CREATOR_WORKSPACE_DATABASE_SYNC_DIR=" in content
+
+
+def test_conflict_compare_merge_and_adopt_preserves_both_versions(services, tmp_path: Path):
+    inbox, _jobs, engine = services
+    local_database = tmp_path / "data" / "database" / "test.db"
+    sync_dir = tmp_path / "Drive"
+    service = DatabaseSyncService(engine, local_database)
+    inbox.create_text("共同基础", "base")
+    service.push(sync_dir)
+
+    # Both sides create ID 2 independently: the merge must remap one instead of overwriting it.
+    inbox.create_text("本地保留内容", "local version")
+    cloud = sqlite3.connect(sync_dir / "creator_workspace.db")
+    try:
+        cloud.execute(
+            "INSERT INTO inbox_items (content_type,title,raw_text,source,status,transcription_status,analysis_status,created_at,updated_at) "
+            "VALUES ('text','云端保留内容','cloud version','manual','unprocessed','not_requested','not_requested',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"
+        )
+        cloud.commit()
+    finally:
+        cloud.close()
+
+    conflict = service.sync(sync_dir)
+    comparison = service.compare_conflicts(conflict.local_conflict_copy, conflict.cloud_conflict_copy)
+    assert comparison.different >= 1
+    merged = service.merge_conflicts(conflict.local_conflict_copy, conflict.cloud_conflict_copy)
+    assert merged.output.exists() and merged.duplicated >= 1
+    database = sqlite3.connect(merged.output)
+    try:
+        titles = {row[0] for row in database.execute("SELECT title FROM inbox_items")}
+        assert {"共同基础", "本地保留内容", "云端保留内容"} <= titles
+        assert database.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        assert list(database.execute("PRAGMA foreign_key_check")) == []
+    finally:
+        database.close()
+
+    installed = service.adopt_merged(merged.output, sync_dir)
+    assert installed.backup and installed.backup.exists()
+    database = sqlite3.connect(sync_dir / "creator_workspace.db")
+    try:
+        assert {"本地保留内容", "云端保留内容"} <= {row[0] for row in database.execute("SELECT title FROM inbox_items")}
+    finally:
+        database.close()

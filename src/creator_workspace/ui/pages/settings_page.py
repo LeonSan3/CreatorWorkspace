@@ -414,6 +414,7 @@ class SettingsPage(QWidget):
             )
             local_button = dialog.addButton("采用本地并上传", QMessageBox.ButtonRole.AcceptRole)
             cloud_button = dialog.addButton("采用云端并下载", QMessageBox.ButtonRole.DestructiveRole)
+            merge_button = dialog.addButton("比较并合并两个版本", QMessageBox.ButtonRole.ActionRole)
             keep_button = dialog.addButton("暂时保留两份", QMessageBox.ButtonRole.RejectRole)
             dialog.exec()
             if dialog.clickedButton() is local_button:
@@ -423,11 +424,52 @@ class SettingsPage(QWidget):
                 self.database_sync_service.pull(sync_dir)
                 self.database_sync_status.setText("冲突已解决：采用云端版本；请重启程序")
                 QMessageBox.information(self, "同步完成", "已采用云端版本。请重启 Creator Workspace。")
+            elif dialog.clickedButton() is merge_button:
+                self._compare_and_merge_databases(result.local_conflict_copy, result.cloud_conflict_copy, sync_dir)
             elif dialog.clickedButton() is keep_button:
                 self.database_sync_status.setText("冲突尚未解决；两个版本已保存在云盘 conflicts 目录")
         except Exception as exc:
             QMessageBox.warning(self, "双向同步失败", str(exc))
             self.database_sync_status.setText(f"双向同步失败：{exc}")
+
+    def _compare_and_merge_databases(self, local_copy, cloud_copy, sync_dir):
+        try:
+            comparison = self.database_sync_service.compare_conflicts(local_copy, cloud_copy)
+            labels = {
+                "inbox_items":"Inbox", "ideas":"Ideas", "source_documents":"Long Notes",
+                "note_fragments":"Fragments", "projects":"Projects", "project_scenes":"Scenes",
+                "storyboard_shots":"Shots", "scene_references":"References", "tasks":"Tasks",
+                "media_assets":"Media", "annotations":"Annotations",
+            }
+            details=[]
+            for table, counts in comparison.by_table.items():
+                changed=counts["local_only"]+counts["cloud_only"]+counts["different"]
+                if changed:
+                    details.append(
+                        f"{labels.get(table,table)}：仅本地 {counts['local_only']}，仅云端 {counts['cloud_only']}，两边不同 {counts['different']}"
+                    )
+            summary=(
+                f"仅本地记录：{comparison.local_only}\n仅云端记录：{comparison.cloud_only}\n"
+                f"同一 ID 但内容不同：{comparison.different}\n完全相同：{comparison.identical}\n\n"
+                + ("\n".join(details) if details else "没有需要合并的内容。")
+                + "\n\n合并会以本地副本为基础；云端独有记录会加入，同一 ID 的不同内容会另存为新记录。原始两个副本不会删除。"
+            )
+            if QMessageBox.question(self,"合并预览",summary+"\n\n生成新的合并数据库？")!=QMessageBox.StandardButton.Yes:
+                self.database_sync_status.setText("已完成冲突比较，尚未生成合并版本");return
+            merged=self.database_sync_service.merge_conflicts(local_copy,cloud_copy)
+            adopt=QMessageBox.question(
+                self,"合并数据库已生成",
+                f"合并文件：{merged.output}\n新增记录：{merged.inserted}\n保留为副本：{merged.duplicated}\n跳过相同/受约束记录：{merged.skipped}\n\n"
+                "原始冲突副本仍然保留。现在采用合并版本，并同步到云端吗？"
+            )
+            if adopt==QMessageBox.StandardButton.Yes:
+                installed=self.database_sync_service.adopt_merged(merged.output,sync_dir)
+                self.database_sync_status.setText(f"已采用合并版本；旧本地备份：{installed.backup}。请立即重启程序。")
+                QMessageBox.information(self,"合并完成","本地和云端已更新为合并版本。原始冲突副本仍保留。请立即重启 Creator Workspace。")
+            else:
+                self.database_sync_status.setText(f"合并版本已生成但尚未采用：{merged.output}")
+        except Exception as exc:
+            QMessageBox.warning(self,"比较或合并失败",str(exc));self.database_sync_status.setText(f"冲突副本保持不变；合并失败：{exc}")
 
     def _save_cloud_config(self):
         if not self.app_settings: return
