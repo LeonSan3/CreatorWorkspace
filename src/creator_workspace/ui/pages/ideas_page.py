@@ -55,7 +55,7 @@ class IdeasPage(QWidget):
         for label, value in (("全部来源", ""), ("Inbox", "inbox"), ("Long Notes", "fragment"), ("手动", "manual")):
             self.source_filter.addItem(label, value)
         self.sort_filter = QComboBox()
-        for label, value in (("最近更新", "updated"), ("最近创建", "created"), ("标题", "title")):
+        for label, value in (("最近更新", "updated"), ("最近创建", "created"), ("标题", "title"), ("来源类型", "source")):
             self.sort_filter.addItem(label, value)
         toolbar.addWidget(self.search_edit, 1); toolbar.addWidget(self.status_filter); toolbar.addWidget(self.source_filter); toolbar.addWidget(self.sort_filter)
         toolbar.addStretch()
@@ -154,6 +154,10 @@ class IdeasPage(QWidget):
         sort = self.sort_filter.currentData()
         if sort == "created": ideas.sort(key=lambda idea: idea.created_at, reverse=True)
         elif sort == "title": ideas.sort(key=lambda idea: idea.title.casefold())
+        elif sort == "source": ideas.sort(key=lambda idea: (
+            "inbox" if idea.source_inbox_item_id else "long_notes" if idea.source_fragment_id else "manual",
+            idea.title.casefold(),
+        ))
         self.model.replace(ideas)
         self.count_label.setText(f"{self.model.rowCount()} 个点子")
         self.table.resizeColumnsToContents()

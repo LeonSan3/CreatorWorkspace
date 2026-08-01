@@ -106,6 +106,12 @@ def test_converted_idea_opens_in_ideas_page(services, tmp_path):
     assert window.stack.currentIndex() == 3
     assert window.ideas.current_idea_id is not None
     assert window.ideas.source_label.text() == f"Inbox #{item.id}"
+    assert window.inbox.service.get(item.id).status == "converted_to_idea"
+    assert window.inbox.status_filter.currentData() == "unprocessed"
+    window.inbox.status_filter.setCurrentIndex(window.inbox.status_filter.findData("converted_to_idea"))
+    app.processEvents()
+    assert any(row.id == item.id for row in window.inbox.model.items)
+    assert window.inbox.model._status("converted_to_idea") == "✓ 已转 Idea"
     window.close()
     app.processEvents()
 
@@ -260,6 +266,9 @@ def test_inbox_audio_controls_only_show_for_audio_items(services, tmp_path):
     app, window, audio_item = make_window(services, tmp_path)
     window.inbox.show_item(audio_item.id)
     assert not window.inbox.audio_panel.isHidden()
+    assert window.inbox.system_player_button.isEnabled()
+    assert window.inbox.import_folder_button.isEnabled()
+    assert window.inbox.sort_filter.findData("type") >= 0
     text_item = window.inbox.service.create_text("纯文字", "没有音频的记录")
     window.inbox.show_item(text_item.id)
     assert window.inbox.audio_panel.isHidden()
@@ -371,6 +380,28 @@ def test_ideas_compact_layout_and_multi_selection_delete(services, tmp_path, mon
     assert page.model.rowCount() == 0
     window.close()
     app.processEvents()
+
+
+def test_long_notes_show_conversion_progress_and_hide_completed_sources(services, tmp_path):
+    app, window, _item = make_window(services, tmp_path)
+    page = window.long_notes
+    document, _ = page.documents.create(title="待清理来源", source_type="manual", raw_content="第一段。\n\n第二段。")
+    page.fragments.replace_candidates(document.id, page.segmentation.rule_split(document.raw_content))
+    fragment_ids = [item.id for item in page.fragments.list_fragments(document.id)]
+    page.fragments.convert_many_to_idea(fragment_ids)
+    page.refresh_documents()
+    assert page.document_combo.findData(document.id) < 0
+    page.document_filter.setCurrentIndex(page.document_filter.findData("completed"))
+    app.processEvents()
+    index = page.document_combo.findData(document.id)
+    assert index >= 0
+    assert "Idea 2" in page.document_combo.itemText(index)
+    assert "待处理 0" in page.document_combo.itemText(index)
+    page.load_document(document.id)
+    page.fragment_status_filter.setCurrentIndex(page.fragment_status_filter.findData("converted_idea"))
+    app.processEvents()
+    assert page.model.rowCount() == 2
+    window.close(); app.processEvents()
 
 
 def test_long_note_action_labels_follow_document_state(services, tmp_path, monkeypatch):

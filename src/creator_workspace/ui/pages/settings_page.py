@@ -7,7 +7,7 @@ from PySide6.QtCore import Signal, QThreadPool
 from PySide6.QtWidgets import (
     QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMessageBox, QPushButton, QVBoxLayout, QWidget, QFileDialog, QScrollArea,
-    QSizePolicy, QFrame,
+    QSizePolicy, QFrame, QDialog, QDialogButtonBox, QTabWidget, QTextBrowser,
 )
 
 from creator_workspace.core.config import Settings
@@ -87,6 +87,36 @@ class SettingsPage(QWidget):
         ai_form.addRow("", self.save_models_button)
         layout.addWidget(ai)
 
+        transcription = QGroupBox("Audio transcription / 音频转写")
+        transcription_form = QFormLayout(transcription)
+        self.transcription_provider = QComboBox()
+        for label, value in (("本机 Faster Whisper", "local"), ("Gemini API", "gemini"), ("OpenAI API", "openai")):
+            self.transcription_provider.addItem(label, value)
+        self.local_transcription_model = QComboBox()
+        for model in ("tiny", "base", "small", "medium", "large-v3", "turbo"):
+            self.local_transcription_model.addItem(model, model)
+        self.gemini_transcription_model = QComboBox(); self.gemini_transcription_model.setEditable(True)
+        self.openai_transcription_model = QComboBox()
+        for model in ("gpt-4o-mini-transcribe", "gpt-4o-transcribe", "gpt-4o-transcribe-diarize", "whisper-1"):
+            self.openai_transcription_model.addItem(model, model)
+        openai_key_row = QHBoxLayout()
+        self.openai_key_edit = QLineEdit(); self.openai_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.openai_key_edit.setPlaceholderText("已保存的 Key 不显示；输入新 Key 可替换")
+        self.save_openai_key_button = QPushButton("安全保存")
+        self.delete_openai_key_button = QPushButton("删除 Key")
+        openai_key_row.addWidget(self.openai_key_edit, 1); openai_key_row.addWidget(self.save_openai_key_button); openai_key_row.addWidget(self.delete_openai_key_button)
+        self.save_transcription_settings_button = QPushButton("保存转写配置")
+        self.transcription_status_label = QLabel("批量转写会使用这里选择的引擎；本机模式无需上传音频。")
+        self.transcription_status_label.setWordWrap(True)
+        transcription_form.addRow("转写引擎", self.transcription_provider)
+        transcription_form.addRow("本机模型", self.local_transcription_model)
+        transcription_form.addRow("Gemini 模型", self.gemini_transcription_model)
+        transcription_form.addRow("OpenAI 模型", self.openai_transcription_model)
+        transcription_form.addRow("OpenAI API Key", openai_key_row)
+        transcription_form.addRow("", self.save_transcription_settings_button)
+        transcription_form.addRow("说明", self.transcription_status_label)
+        layout.addWidget(transcription)
+
         maintenance = QGroupBox("Search / 检索维护")
         maintenance_form = QFormLayout(maintenance)
         self.reindex_button = QPushButton("重建搜索索引")
@@ -145,6 +175,9 @@ class SettingsPage(QWidget):
         env_form.addRow("数据目录", QLabel(str(settings.data_dir.resolve())))
         env_form.addRow("Whisper 模型", QLabel(settings.whisper_model_size))
         layout.addWidget(environment)
+        self.manual_button = QPushButton("打开使用者手册")
+        self.manual_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self.manual_button)
         layout.addStretch()
 
         self.theme_combo.currentIndexChanged.connect(self._theme_selected)
@@ -154,6 +187,10 @@ class SettingsPage(QWidget):
         self.test_button.clicked.connect(lambda: self._run_gemini("test"))
         self.models_button.clicked.connect(lambda: self._run_gemini("models"))
         self.save_models_button.clicked.connect(self._save_models)
+        self.save_openai_key_button.clicked.connect(self._save_openai_key)
+        self.delete_openai_key_button.clicked.connect(self._delete_openai_key)
+        self.save_transcription_settings_button.clicked.connect(self._save_transcription_settings)
+        self.manual_button.clicked.connect(self._show_user_manual)
         self.reindex_button.clicked.connect(self._reindex)
         self.database_browse.clicked.connect(self._browse_database_file)
         self.database_sync_browse.clicked.connect(self._browse_database_sync_folder)
@@ -167,6 +204,7 @@ class SettingsPage(QWidget):
         self.cloud_export.clicked.connect(lambda: self._run_cloud_sync("sync_export"))
         self.gemini_result.connect(self._gemini_finished)
         self._load_state(settings.gemini_model)
+        self._load_transcription_state()
         if self.app_settings:
             self.cloud_path.setText(self.app_settings.get("cloud_sync_path", "") or "")
             index = self.cloud_provider.findData(self.app_settings.get("cloud_sync_provider", "onedrive"))
@@ -202,6 +240,76 @@ class SettingsPage(QWidget):
             index = combo.findData(value)
             if index >= 0: combo.setCurrentIndex(index)
             else: combo.setEditText(value)
+
+    def _load_transcription_state(self):
+        if not self.app_settings or not self.secret_store:
+            for widget in (self.transcription_provider, self.local_transcription_model, self.gemini_transcription_model, self.openai_transcription_model, self.openai_key_edit, self.save_openai_key_button, self.delete_openai_key_button, self.save_transcription_settings_button):
+                widget.setEnabled(False)
+            return
+        values = (
+            (self.transcription_provider, "transcription_provider", "local"),
+            (self.local_transcription_model, "local_transcription_model", self.settings.whisper_model_size),
+            (self.openai_transcription_model, "openai_transcription_model", "gpt-4o-mini-transcribe"),
+        )
+        for combo, key, default in values:
+            index = combo.findData(self.app_settings.get(key, default) or default)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+        gemini_model = self.app_settings.get("gemini_transcription_model", "") or self.app_settings.get("gemini_default_model", self.settings.gemini_model)
+        self.gemini_transcription_model.setEditText(gemini_model)
+        configured = "已配置" if self.secret_store.get("openai_api_key") else "未配置"
+        self.transcription_status_label.setText(f"OpenAI Key：{configured}。批量转写会使用当前保存的引擎；本机模式不会上传音频。")
+
+    def _save_openai_key(self):
+        key = self.openai_key_edit.text().strip()
+        if not key:
+            return
+        try:
+            self.secret_store.set("openai_api_key", key)
+            self.openai_key_edit.clear()
+            self.transcription_status_label.setText("OpenAI API Key 已安全保存，尚未发起计费请求验证。")
+        except Exception as exc:
+            QMessageBox.warning(self, "无法保存 OpenAI Key", str(exc))
+
+    def _delete_openai_key(self):
+        self.secret_store.delete("openai_api_key")
+        self.openai_key_edit.clear()
+        self.transcription_status_label.setText("OpenAI API Key 已删除。")
+
+    def _save_transcription_settings(self):
+        if not self.app_settings:
+            return
+        values = {
+            "transcription_provider": self.transcription_provider.currentData(),
+            "local_transcription_model": self.local_transcription_model.currentData(),
+            "gemini_transcription_model": self.gemini_transcription_model.currentText().strip(),
+            "openai_transcription_model": self.openai_transcription_model.currentData(),
+        }
+        for key, value in values.items():
+            if value:
+                self.app_settings.set(key, value)
+        self.transcription_status_label.setText("转写配置已保存；之后新提交的任务会使用该配置。")
+
+    def _show_user_manual(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Creator Workspace 使用者手册")
+        dialog.resize(900, 680)
+        layout = QVBoxLayout(dialog)
+        tabs = QTabWidget()
+        pages = {
+            "快速开始": """<h2>快速开始</h2><p>Inbox 用于收集原始文本和录音；Long Notes 用于拆分长笔记；Ideas 用于保存审核后可发展的创作资产；Projects 用于剧本、场景、分镜与素材。</p><ol><li>先导入原始内容。</li><li>对录音转写，对长笔记拆分并审核。</li><li>将成熟内容转为 Idea。</li><li>Inbox 和 Long Notes 默认只显示待处理内容；可切换到“已转 Idea/已完成”检查来源并清理。</li></ol>""",
+            "导入与管理": """<h2>导入</h2><p>Inbox 的“批量导入文件夹”会递归读取 MP3、WAV、M4A、FLAC、AAC、OGG、OPUS、WMA、AIFF，以及 TXT、MD、MARKDOWN。其他格式会安全跳过，不会修改源文件。</p><p>列表支持多选、筛选和按类型/标题/状态排序。音频可在内置播放器中点击或拖动进度，也可交给 Windows 默认播放器打开。</p>""",
+            "转写": """<h2>音频转写</h2><p>在设置中选择本机 Faster Whisper、Gemini API 或 OpenAI API。tiny/base 较快，medium/large-v3 更重；云端服务可能产生费用并会上传音频。</p><p>在 Inbox 多选音频后点击“批量转写”。任务进度与错误可在 Jobs 查看。保存新配置后，新提交的任务才使用它。</p>""",
+            "笔记与创作": """<h2>笔记、图片与项目</h2><p>TXT/Markdown 可进入 Inbox 或 Long Notes。Ideas 可按来源类型整理。Projects 中可维护剧本正文、场景、分镜和参考素材。图片目前作为项目参考素材管理，不会自动进行图像理解。</p>""",
+            "备份与同步": """<h2>备份与同步</h2><p>数据库同步保存全部结构化内容；云盘文件夹同步用于导入/导出普通文件。执行 Pull 前会自动备份本地数据库。若两端都修改过，先使用“比较并合并两个版本”，确认后再采用合并结果。</p><p>Google Drive、OneDrive 等应先由各自桌面客户端同步到本机，再在这里选择对应本地目录。</p>""",
+            "快捷键": """<h2>常用操作</h2><ul><li>Delete：删除当前选择</li><li>Enter：进入主要编辑区</li><li>Space：播放/暂停选中音频</li><li>Ctrl+T：开始转写</li><li>Ctrl+K：全局搜索</li><li>Ctrl + 鼠标滚轮：调整文本阅读字号</li></ul>""",
+        }
+        for title, html in pages.items():
+            browser = QTextBrowser(); browser.setHtml(html); tabs.addTab(browser, title)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(tabs, 1); layout.addWidget(buttons)
+        dialog.exec()
 
     def _toggle_key(self):
         visible = self.api_key_edit.echoMode() == QLineEdit.EchoMode.Normal
@@ -282,7 +390,9 @@ class SettingsPage(QWidget):
             self.save_key_button, self.delete_key_button, self.test_button, self.models_button,
             self.save_models_button, self.reindex_button, self.database_configure,
             self.database_sync, self.database_push, self.database_pull, self.cloud_save,
-            self.cloud_import, self.cloud_export,
+            self.cloud_import, self.cloud_export, self.save_openai_key_button,
+            self.delete_openai_key_button, self.save_transcription_settings_button,
+            self.manual_button,
         )
         for button in buttons:
             button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)

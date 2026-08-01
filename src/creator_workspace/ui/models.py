@@ -28,7 +28,7 @@ class InboxTableModel(QAbstractTableModel):
             item.created_at.astimezone().strftime("%Y-%m-%d %H:%M"),
             item.transcription_status,
             item.analysis_status,
-            item.status,
+            self._status(item.status),
             f"{self.progresses.get(item.id, 0):.0f}%" if item.id in self.progresses else "—",
         )
         return values[index.column()]
@@ -54,6 +54,15 @@ class InboxTableModel(QAbstractTableModel):
 
     def item_at(self, row: int):
         return self.items[row] if 0 <= row < len(self.items) else None
+
+    @staticmethod
+    def _status(value: str) -> str:
+        return {
+            "unprocessed": "待处理",
+            "converted_to_idea": "✓ 已转 Idea",
+            "archived": "已归档",
+            "deleted": "已删除",
+        }.get(value, value)
 
 
 class JobsTableModel(QAbstractTableModel):
@@ -172,7 +181,7 @@ class FragmentTableModel(QAbstractTableModel):
             fragment.suggested_title or "",
             fragment.fragment_type,
             fragment.summary or "",
-            fragment.review_status,
+            self._status(fragment.review_status),
             len(fragment.effective_text),
         )
         return values[index.column()]
@@ -189,3 +198,16 @@ class FragmentTableModel(QAbstractTableModel):
 
     def fragment_at(self, row: int):
         return self.fragments[row] if 0 <= row < len(self.fragments) else None
+
+    @staticmethod
+    def _status(value: str) -> str:
+        return {
+            "pending": "待审核",
+            "accepted": "已接受，待转化",
+            "converted_to_inbox": "已转 Inbox",
+            "converted_to_idea": "✓ 已转 Idea",
+            "converted_to_both": "✓ 已转 Inbox + Idea",
+            "discarded": "已放弃",
+            "merged": "已合并",
+            "superseded": "旧版本",
+        }.get(value, value)

@@ -14,10 +14,12 @@ class SecretStore(Protocol):
 class KeyringSecretStore:
     SERVICE = "CreatorWorkspace"
 
-    def __init__(self, initial_session_key: str | None = None):
+    def __init__(self, initial_session_key: str | None = None, initial_openai_key: str | None = None):
         self._session: dict[str, str] = {}
         if initial_session_key:
             self._session["gemini_api_key"] = initial_session_key
+        if initial_openai_key:
+            self._session["openai_api_key"] = initial_openai_key
         try:
             import keyring
             from keyring.errors import KeyringError

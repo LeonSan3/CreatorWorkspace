@@ -21,6 +21,7 @@ dependencies = [
 [project.optional-dependencies]
 transcription = ["faster-whisper>=1.1,<2"]
 summary = ["google-genai>=1.0,<2"]
+cloud-transcription = ["google-genai>=1.0,<2", "openai>=2,<3"]
 dev = ["pytest>=8.3,<9", "pytest-cov>=6,<7"]
 
 [project.scripts]

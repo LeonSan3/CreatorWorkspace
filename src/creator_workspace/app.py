@@ -29,7 +29,7 @@ from creator_workspace.services.summary_service import (
     GeminiSummaryProvider,
     SummaryService,
 )
-from creator_workspace.services.transcription_service import FasterWhisperBackend, TranscriptionService
+from creator_workspace.services.transcription_service import RoutedTranscriptionBackend, TranscriptionService
 from creator_workspace.ui.main_window import MainWindow
 from creator_workspace.ui.theme_manager import ThemeManager
 
@@ -46,7 +46,8 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     idea_service = IdeaService(factory)
     app_setting_service = AppSettingService(factory)
     secret_store = KeyringSecretStore(
-        settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
+        settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None,
+        settings.openai_api_key.get_secret_value() if settings.openai_api_key else None,
     )
     gemini_client = GeminiClient(secret_store, AiCallLogService(factory))
     search_service = SearchService(factory)
@@ -65,11 +66,7 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     theme_manager.apply()
     job_service.recover_interrupted()
     transcription_service = TranscriptionService(
-        FasterWhisperBackend(
-            settings.whisper_model_size,
-            settings.whisper_device,
-            settings.whisper_compute_type,
-        ),
+        RoutedTranscriptionBackend(app_setting_service, settings, secret_store, gemini_client),
         language=settings.whisper_language,
     )
     provider = GeminiSummaryProvider(gemini_client, resolve_model)

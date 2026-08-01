@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from creator_workspace.core.exceptions import TranscriptionCancelled, TranscriptionError
-from creator_workspace.services.transcription_service import TranscriptionService
+from creator_workspace.services.transcription_service import RoutedTranscriptionBackend, TranscriptionService
 
 
 class FakeBackend:
@@ -58,3 +58,16 @@ def test_cooperative_cancellation(tmp_path):
         TranscriptionService(FakeBackend()).transcribe(
             audio_file(tmp_path), cancel_check=lambda: True
         )
+
+
+def test_routed_backend_uses_saved_local_model(monkeypatch):
+    created = []
+    class LocalBackend(FakeBackend):
+        def __init__(self, model, device, compute):
+            super().__init__(); created.append((model, device, compute))
+    monkeypatch.setattr("creator_workspace.services.transcription_service.FasterWhisperBackend", LocalBackend)
+    app_settings = SimpleNamespace(get=lambda key, default=None: {"transcription_provider": "local", "local_transcription_model": "turbo"}.get(key, default))
+    settings = SimpleNamespace(whisper_model_size="small", whisper_device="auto", whisper_compute_type="auto", gemini_model="gemini-test")
+    backend = RoutedTranscriptionBackend(app_settings, settings, SimpleNamespace(get=lambda _key: None), SimpleNamespace())
+    backend.load()
+    assert created == [("turbo", "auto", "auto")]

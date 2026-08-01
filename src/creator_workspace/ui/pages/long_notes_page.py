@@ -71,6 +71,10 @@ class LongNotesPage(QWidget):
         self.work_queue_label = QLabel("处理中 0")
         self.work_queue_label.setProperty("role", "secondary")
         header.addWidget(self.work_queue_label)
+        self.document_filter = QComboBox()
+        for label, value in (("只看待处理", "active"), ("全部来源", "all"), ("只看已完成", "completed")):
+            self.document_filter.addItem(label, value)
+        header.addWidget(self.document_filter)
         self.document_combo = QComboBox()
         self.document_combo.setMinimumWidth(260)
         header.addWidget(self.document_combo)
@@ -159,7 +163,11 @@ class LongNotesPage(QWidget):
         self.fragment_search_edit.setPlaceholderText("仅搜索当前笔记的候选片段")
         self.fragment_search_edit.setClearButtonEnabled(True)
         self.fragment_status_filter = QComboBox()
-        for label, value in (("全部审核状态", ""), ("待审核", "pending"), ("已接受", "accepted")):
+        for label, value in (
+            ("只看待处理", "actionable"), ("全部片段", "all"), ("待审核", "pending"),
+            ("已接受，待转化", "accepted"), ("已转 Idea", "converted_idea"),
+            ("已转 Inbox", "converted_to_inbox"), ("已放弃", "discarded"),
+        ):
             self.fragment_status_filter.addItem(label, value)
         fragment_search.addWidget(self.fragment_search_edit, 1); fragment_search.addWidget(self.fragment_status_filter)
         review_toolbar_layout.addLayout(fragment_search)
@@ -311,6 +319,7 @@ class LongNotesPage(QWidget):
         self.search_edit.textChanged.connect(self.refresh_documents)
         self.fragment_search_edit.textChanged.connect(self.refresh_fragments)
         self.fragment_status_filter.currentIndexChanged.connect(self.refresh_fragments)
+        self.document_filter.currentIndexChanged.connect(self.refresh_documents)
         self.refresh_documents()
         self._set_fragment_enabled(False)
         self._install_shortcuts()
@@ -372,20 +381,36 @@ class LongNotesPage(QWidget):
         if query and self.search_service:
             ids = {result.entity_id for result in self.search_service.search(query, {"source_document"}).items}
             documents = [document for document in documents if document.id in ids]
+        document_rows = []
+        for document in documents:
+            all_fragments = self.fragments.list_fragments(document.id, include_hidden=True)
+            idea_count = sum(item.review_status in {"converted_to_idea", "converted_to_both"} for item in all_fragments)
+            pending_count = sum(item.review_status in {"pending", "accepted", "converted_to_inbox"} for item in all_fragments)
+            completed = bool(all_fragments) and pending_count == 0
+            document_rows.append((document, idea_count, pending_count, completed))
+        view = self.document_filter.currentData()
+        if view == "active":
+            document_rows = [row for row in document_rows if not row[3]]
+        elif view == "completed":
+            document_rows = [row for row in document_rows if row[3]]
         processing = 0
         status_labels = {"processing": "处理中", "imported": "待拆分", "reviewed": "已审核", "failed": "失败"}
-        for document in documents:
+        for document, idea_count, pending_count, _completed in document_rows:
             if document.status == "processing": processing += 1
             self.document_combo.addItem(
-                f"{document.title} · {status_labels.get(document.status, document.status)} · {document.source_type}",
+                f"{document.title} · Idea {idea_count} · 待处理 {pending_count} · {status_labels.get(document.status, document.status)}",
                 document.id,
             )
-        self.work_queue_label.setText(f"处理中 {processing} · 可随时切换")
+        self.work_queue_label.setText(f"当前显示 {len(document_rows)} · 处理中 {processing} · 可随时切换")
         self.document_combo.blockSignals(False)
         if selected:
             index = self.document_combo.findData(selected)
             if index >= 0:
                 self.document_combo.setCurrentIndex(index)
+            elif self.document_combo.count():
+                self.load_document(self.document_combo.itemData(0))
+            else:
+                self.new_document()
         if self.document_combo.count() and self.current_document_id is None:
             self.load_document(self.document_combo.itemData(0))
         self._update_action_state()
@@ -497,13 +522,19 @@ class LongNotesPage(QWidget):
         if not self.current_document_id:
             self.model.replace([])
             return
-        fragments = self.fragments.list_fragments(self.current_document_id)
+        status = self.fragment_status_filter.currentData()
+        fragments = self.fragments.list_fragments(
+            self.current_document_id, include_hidden=status != "actionable"
+        )
         query = self.fragment_search_edit.text().strip()
         if query and self.search_service:
             ids = {result.entity_id for result in self.search_service.search(query, {"fragment"}).items}
             fragments = [fragment for fragment in fragments if fragment.id in ids]
-        status = self.fragment_status_filter.currentData()
-        if status: fragments = [fragment for fragment in fragments if fragment.review_status == status]
+        if status not in {"actionable", "all"}:
+            if status == "converted_idea":
+                fragments = [fragment for fragment in fragments if fragment.review_status in {"converted_to_idea", "converted_to_both"}]
+            else:
+                fragments = [fragment for fragment in fragments if fragment.review_status == status]
         self.model.replace(fragments)
         self.table.resizeColumnsToContents()
         visible_ids = {fragment.id for fragment in fragments}
@@ -521,7 +552,7 @@ class LongNotesPage(QWidget):
         self.current_fragment_id = fragment.id
         self.fragment_title.setText(fragment.suggested_title or "")
         self.fragment_type.setCurrentText(fragment.fragment_type)
-        self.review_status.setText(fragment.review_status)
+        self.review_status.setText(self.model._status(fragment.review_status))
         self.fragment_raw.setPlainText(fragment.raw_text)
         document = self.documents.get(fragment.source_document_id)
         if document:

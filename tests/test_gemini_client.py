@@ -71,6 +71,11 @@ def test_keyring_value_is_cached_for_background_threads():
     assert store._keyring.calls == 1
 
 
+def test_secret_store_accepts_session_only_openai_key():
+    store = KeyringSecretStore(initial_openai_key="openai-secret")
+    assert store.get("openai_api_key") == "openai-secret"
+
+
 def test_gemini_reuses_sdk_client_and_redacts_runtime_details():
     secrets = MemorySecrets(); secrets.set("gemini_api_key", "AIza" + "x" * 30)
     fake = SimpleNamespace(models=FakeModels())

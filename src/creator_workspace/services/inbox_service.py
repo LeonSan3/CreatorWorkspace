@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,7 +13,18 @@ from creator_workspace.db.models import InboxItem
 from creator_workspace.db.session import session_scope
 
 
+@dataclass
+class FolderImportResult:
+    imported_ids: list[int] = field(default_factory=list)
+    audio_count: int = 0
+    text_count: int = 0
+    skipped: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
 class InboxService:
+    AUDIO_SUFFIXES={".mp3",".wav",".m4a",".flac",".aac",".ogg",".opus",".wma",".aiff"}
+    TEXT_SUFFIXES={".txt",".md",".markdown"}
     def __init__(self, session_factory: sessionmaker[Session], data_dir: Path):
         self.session_factory = session_factory
         self.data_dir = data_dir
@@ -47,6 +59,23 @@ class InboxService:
             session.flush()
             return item
 
+    def import_folder(self, folder: Path, *, recursive: bool = True, copy_audio: bool = True) -> FolderImportResult:
+        folder=folder.resolve()
+        if not folder.is_dir(): raise ValueError("选择的导入目录不存在")
+        result=FolderImportResult(); files=folder.rglob("*") if recursive else folder.glob("*")
+        for path in sorted((x for x in files if x.is_file()),key=lambda x:str(x).casefold()):
+            try:
+                suffix=path.suffix.lower()
+                if suffix in self.AUDIO_SUFFIXES:
+                    item=self.import_audio(path,copy_file=copy_audio);result.imported_ids.append(item.id);result.audio_count+=1
+                elif suffix in self.TEXT_SUFFIXES:
+                    text=path.read_text(encoding="utf-8-sig")
+                    if not text.strip():result.skipped.append(f"{path.name}（空文件）");continue
+                    item=self.create_text(path.stem,text);result.imported_ids.append(item.id);result.text_count+=1
+                else:result.skipped.append(path.name)
+            except (OSError,UnicodeError,ValueError) as exc:result.errors.append(f"{path.name}: {exc}")
+        return result
+
     def list_items(self, *, include_deleted: bool = False) -> list[InboxItem]:
         with session_scope(self.session_factory) as session:
             statement = select(InboxItem).order_by(InboxItem.created_at.desc())
@@ -63,6 +92,18 @@ class InboxService:
 
     def delete(self, item_id: int) -> InboxItem:
         return self._set_status(item_id, "deleted", deleted_at=self._now())
+
+    def delete_many(self, item_ids: list[int]) -> int:
+        unique_ids = list(dict.fromkeys(item_ids))
+        if not unique_ids:
+            return 0
+        with session_scope(self.session_factory) as session:
+            items = list(session.scalars(select(InboxItem).where(InboxItem.id.in_(unique_ids))))
+            now = self._now()
+            for item in items:
+                item.status = "deleted"
+                item.deleted_at = now
+            return len(items)
 
     def set_transcription_state(
         self, item_id: int, status: str, *, error: str | None = None

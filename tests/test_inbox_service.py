@@ -15,6 +15,15 @@ def test_text_inbox_crud_archive_and_delete(services):
     assert inbox.list_items() == []
 
 
+def test_inbox_batch_delete_soft_deletes_records(services):
+    inbox, _jobs, _engine = services
+    first = inbox.create_text("one", "first")
+    second = inbox.create_text("two", "second")
+    assert inbox.delete_many([first.id, second.id, first.id]) == 2
+    assert inbox.list_items() == []
+    assert inbox.get(first.id).status == "deleted"
+
+
 def test_audio_import_copies_and_preserves_source_path(services, tmp_path: Path):
     inbox, _jobs, _engine = services
     source = tmp_path / "voice.wav"
@@ -40,6 +49,23 @@ def test_empty_audio_is_rejected(services, tmp_path: Path):
         assert "为空" in str(exc)
     else:
         raise AssertionError("empty audio should be rejected")
+
+
+def test_folder_import_recursively_handles_audio_markdown_and_text(services, tmp_path: Path):
+    inbox, _jobs, _engine = services
+    folder = tmp_path / "mixed"
+    nested = folder / "nested"
+    nested.mkdir(parents=True)
+    (folder / "voice.mp3").write_bytes(b"not-empty")
+    (folder / "note.md").write_text("# Markdown note", encoding="utf-8")
+    (nested / "idea.txt").write_text("text idea", encoding="utf-8")
+    (nested / "photo.png").write_bytes(b"png")
+    result = inbox.import_folder(folder)
+    assert result.audio_count == 1
+    assert result.text_count == 2
+    assert len(result.imported_ids) == 3
+    assert result.skipped == ["photo.png"]
+    assert {item.content_type for item in inbox.list_items()} == {"audio", "text"}
 
 
 def test_edited_transcript_never_overwrites_original(services):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterable, Protocol
 
 from creator_workspace.core.exceptions import TranscriptionCancelled, TranscriptionError
@@ -66,6 +67,106 @@ class FasterWhisperBackend:
             return self._model.transcribe(audio_path, language=language, vad_filter=True)
         except Exception as exc:
             raise TranscriptionError(f"音频转写失败：{exc}") from exc
+
+
+class GeminiAudioBackend:
+    def __init__(self, client, model: str):
+        self.client = client
+        self.model = model
+
+    def load(self) -> None:
+        if not self.client.configured:
+            raise TranscriptionError("尚未配置 Gemini API Key")
+
+    def transcribe(self, audio_path: str, language: str | None):
+        prompt = "请逐字转写这段音频，只输出转写正文，不要总结。"
+        if language:
+            prompt += f" 音频语言优先按 {language} 识别。"
+        text = self.client.transcribe_audio(self.model, Path(audio_path), prompt)
+        return [SimpleNamespace(start=0.0, end=0.0, text=text)], SimpleNamespace(
+            duration=None, language=language, language_probability=None
+        )
+
+
+class OpenAIAudioBackend:
+    def __init__(self, secret_store, model: str, sdk_factory=None):
+        self.secret_store = secret_store
+        self.model = model
+        self.sdk_factory = sdk_factory
+        self._client = None
+
+    def load(self) -> None:
+        key = self.secret_store.get("openai_api_key")
+        if not key:
+            raise TranscriptionError("尚未配置 OpenAI API Key")
+        if self._client is None:
+            try:
+                if self.sdk_factory:
+                    self._client = self.sdk_factory(key)
+                else:
+                    from openai import OpenAI
+                    self._client = OpenAI(api_key=key)
+            except ImportError as exc:
+                raise TranscriptionError("尚未安装 OpenAI SDK；请安装 cloud-transcription 可选依赖") from exc
+
+    def transcribe(self, audio_path: str, language: str | None):
+        try:
+            with open(audio_path, "rb") as audio:
+                kwargs = {"model": self.model, "file": audio, "response_format": "json"}
+                if language:
+                    kwargs["language"] = language
+                response = self._client.audio.transcriptions.create(**kwargs)
+        except Exception as exc:
+            raise TranscriptionError(f"OpenAI 音频转写失败：{exc}") from exc
+        text = str(getattr(response, "text", "") or "").strip()
+        rows = getattr(response, "segments", None) or []
+        segments = [
+            SimpleNamespace(
+                start=float(getattr(row, "start", 0.0) if not isinstance(row, dict) else row.get("start", 0.0)),
+                end=float(getattr(row, "end", 0.0) if not isinstance(row, dict) else row.get("end", 0.0)),
+                text=str(getattr(row, "text", "") if not isinstance(row, dict) else row.get("text", "")),
+            ) for row in rows
+        ]
+        if not segments and text:
+            segments = [SimpleNamespace(start=0.0, end=float(getattr(response, "duration", 0.0) or 0.0), text=text)]
+        return segments, SimpleNamespace(
+            duration=getattr(response, "duration", None),
+            language=getattr(response, "language", language),
+            language_probability=None,
+        )
+
+
+class RoutedTranscriptionBackend:
+    """Select the configured local or cloud backend for every queued job."""
+
+    def __init__(self, app_settings, settings, secret_store, gemini_client):
+        self.app_settings = app_settings
+        self.settings = settings
+        self.secret_store = secret_store
+        self.gemini_client = gemini_client
+        self._active = None
+        self._local_backends = {}
+
+    def load(self) -> None:
+        provider = self.app_settings.get("transcription_provider", "local") or "local"
+        if provider == "gemini":
+            model = self.app_settings.get("gemini_transcription_model", "") or self.app_settings.get(
+                "gemini_default_model", self.settings.gemini_model
+            )
+            self._active = GeminiAudioBackend(self.gemini_client, model)
+        elif provider == "openai":
+            model = self.app_settings.get("openai_transcription_model", "gpt-4o-mini-transcribe")
+            self._active = OpenAIAudioBackend(self.secret_store, model)
+        else:
+            model = self.app_settings.get("local_transcription_model", self.settings.whisper_model_size)
+            key = (model, self.settings.whisper_device, self.settings.whisper_compute_type)
+            self._active = self._local_backends.setdefault(key, FasterWhisperBackend(*key))
+        self._active.load()
+
+    def transcribe(self, audio_path: str, language: str | None):
+        if self._active is None:
+            raise TranscriptionError("转写引擎尚未加载")
+        return self._active.transcribe(audio_path, language)
 
 
 class TranscriptionService:
@@ -137,4 +238,3 @@ class TranscriptionService:
             return float(value) if value is not None else None
         except (TypeError, ValueError):
             return None
-

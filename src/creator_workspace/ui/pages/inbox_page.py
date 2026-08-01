@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSlider,
+    QStyle,
     QSplitter,
     QTabWidget,
     QTableView,
@@ -33,6 +34,15 @@ from creator_workspace.services.summary_service import SummaryService
 from creator_workspace.ui.models import InboxTableModel
 from creator_workspace.ui.widgets import vertical_text_splitter
 from creator_workspace.workers.workflow_runner import WorkflowRunner
+
+
+class SeekSlider(QSlider):
+    seek_requested = Signal(int)
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            value = QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(event.position().x()), max(1, self.width()))
+            self.setValue(value); self.seek_requested.emit(value); event.accept(); return
+        super().mousePressEvent(event)
 
 
 class InboxPage(QWidget):
@@ -75,17 +85,24 @@ class InboxPage(QWidget):
         for label, value in (("全部类型", ""), ("文字", "text"), ("音频", "audio"), ("图片", "image"), ("附件", "attachment")):
             self.type_filter.addItem(label, value)
         self.status_filter = QComboBox()
-        for label, value in (("全部状态", ""), ("未处理", "unprocessed"), ("已归档", "archived"), ("已转 Idea", "converted_to_idea")):
+        for label, value in (("全部状态", ""), ("只看待处理", "unprocessed"), ("已归档", "archived"), ("已转 Idea", "converted_to_idea")):
             self.status_filter.addItem(label, value)
-        header.addWidget(self.search_edit, 1); header.addWidget(self.type_filter); header.addWidget(self.status_filter)
-        header.addStretch()
+        self.status_filter.setCurrentIndex(self.status_filter.findData("unprocessed"))
+        self.sort_filter = QComboBox()
+        for label, value in (("最近更新", "updated"), ("类型", "type"), ("标题", "title"), ("处理状态", "status"), ("转写状态", "transcription")):
+            self.sort_filter.addItem(label, value)
+        header.addWidget(self.search_edit, 1); header.addWidget(self.type_filter); header.addWidget(self.status_filter); header.addWidget(self.sort_filter)
         add_text = QPushButton("新建文本")
         add_audio = QPushButton("导入音频")
+        self.import_folder_button = QPushButton("批量导入文件夹")
         batch = QPushButton("批量转写")
         refresh = QPushButton("刷新")
-        for button in (add_text, add_audio, batch, refresh):
-            header.addWidget(button)
         root.addLayout(header)
+        import_actions = QHBoxLayout()
+        import_actions.addStretch()
+        for button in (add_text, add_audio, self.import_folder_button, batch, refresh):
+            import_actions.addWidget(button)
+        root.addLayout(import_actions)
 
         splitter = QSplitter()
         self.table = QTableView()
@@ -118,10 +135,11 @@ class InboxPage(QWidget):
         audio_row.setContentsMargins(0, 0, 0, 0)
         self.play_button = QPushButton("播放/暂停")
         self.stop_button = QPushButton("停止")
-        self.audio_slider = QSlider(Qt.Orientation.Horizontal)
+        self.audio_slider = SeekSlider(Qt.Orientation.Horizontal)
         self.audio_time = QLabel("00:00 / 00:00")
         self.open_file_button = QPushButton("打开位置")
-        for widget in (self.play_button, self.stop_button, self.audio_slider, self.audio_time, self.open_file_button):
+        self.system_player_button = QPushButton("用系统播放器打开")
+        for widget in (self.play_button, self.stop_button, self.audio_slider, self.audio_time, self.open_file_button, self.system_player_button):
             audio_row.addWidget(widget)
         audio_row.setStretch(2, 1)
         details_layout.addWidget(self.audio_panel)
@@ -160,38 +178,50 @@ class InboxPage(QWidget):
         tabs.addTab(summary_tab, "摘要")
         details_layout.addWidget(tabs)
 
-        action_row = QHBoxLayout()
+        primary_action_row = QHBoxLayout()
+        secondary_action_row = QHBoxLayout()
         self.transcribe_button = QPushButton("开始转写")
         self.retranscribe_button = QPushButton("重新转写")
         self.cancel_button = QPushButton("取消转写")
         self.idea_button = QPushButton("转为 Idea")
         self.source_button = QPushButton("打开来源笔记")
         self.archive_button = QPushButton("归档")
-        self.delete_button = QPushButton("删除")
+        self.delete_button = QPushButton("删除选中")
         for button in (
             self.transcribe_button,
             self.retranscribe_button,
             self.cancel_button,
             self.idea_button,
+        ):
+            primary_action_row.addWidget(button)
+        for button in (
             self.source_button,
             self.archive_button,
             self.delete_button,
         ):
-            action_row.addWidget(button)
-        details_layout.addLayout(action_row)
+            secondary_action_row.addWidget(button)
+        details_layout.addLayout(primary_action_row)
+        details_layout.addLayout(secondary_action_row)
         splitter.addWidget(details)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
         splitter.setSizes([720, 560])
-        root.addWidget(splitter)
+        root.addWidget(splitter, 1)
 
         add_text.clicked.connect(self.create_text)
         add_audio.clicked.connect(self.import_audio)
+        self.import_folder_button.clicked.connect(self.import_folder)
         batch.clicked.connect(self.batch_transcribe)
         refresh.clicked.connect(self.refresh)
         self.table.selectionModel().selectionChanged.connect(self._selection_changed)
         self.play_button.clicked.connect(self._toggle_playback)
         self.stop_button.clicked.connect(self.player.stop)
         self.open_file_button.clicked.connect(self._open_file_location)
+        self.system_player_button.clicked.connect(self._open_in_system_player)
+        self.audio_slider.seek_requested.connect(self.player.setPosition)
         self.audio_slider.sliderMoved.connect(self.player.setPosition)
+        self.audio_slider.sliderReleased.connect(lambda: self.player.setPosition(self.audio_slider.value()))
         self.player.positionChanged.connect(self._media_position_changed)
         self.player.durationChanged.connect(self._media_duration_changed)
         self.save_transcript_button.clicked.connect(self.save_transcript)
@@ -210,6 +240,7 @@ class InboxPage(QWidget):
         self.search_edit.textChanged.connect(self.refresh)
         self.type_filter.currentIndexChanged.connect(self.refresh)
         self.status_filter.currentIndexChanged.connect(self.refresh)
+        self.sort_filter.currentIndexChanged.connect(self.refresh)
         self._clear_detail()
         self._install_shortcuts()
         self.refresh()
@@ -246,6 +277,15 @@ class InboxPage(QWidget):
         content_type, status = self.type_filter.currentData(), self.status_filter.currentData()
         if content_type: items = [item for item in items if item.content_type == content_type]
         if status: items = [item for item in items if item.status == status]
+        sort_mode = self.sort_filter.currentData()
+        if sort_mode == "type":
+            items.sort(key=lambda item: (item.content_type or "", (item.title or "").casefold()))
+        elif sort_mode == "title":
+            items.sort(key=lambda item: (item.title or "").casefold())
+        elif sort_mode == "status":
+            items.sort(key=lambda item: (item.status or "", (item.title or "").casefold()))
+        elif sort_mode == "transcription":
+            items.sort(key=lambda item: (item.transcription_status or "", (item.title or "").casefold()))
         self.model.replace(items)
         self.table.resizeColumnsToContents()
         if selected_id is not None:
@@ -259,7 +299,7 @@ class InboxPage(QWidget):
         self.current_item_id = item.id
         self.detail_title.setText(item.title)
         self.detail_type.setText(item.content_type)
-        self.detail_status.setText(item.status)
+        self.detail_status.setText(self.model._status(item.status))
         self.transcription_status.setText(self._transcription_label(item))
         self.analysis_status.setText(item.analysis_status)
         self.raw_transcript.setPlainText(item.transcript_raw or item.transcript or item.raw_text or "")
@@ -267,7 +307,7 @@ class InboxPage(QWidget):
         self.summary_edit.setPlainText(item.summary or "")
         audio_exists = bool(item.audio_path and Path(item.audio_path).is_file())
         self.audio_panel.setVisible(item.content_type == "audio")
-        for widget in (self.play_button, self.stop_button, self.audio_slider, self.open_file_button):
+        for widget in (self.play_button, self.stop_button, self.audio_slider, self.open_file_button, self.system_player_button):
             widget.setEnabled(audio_exists)
         if audio_exists:
             if self.player.source().toLocalFile() != item.audio_path:
@@ -314,6 +354,20 @@ class InboxPage(QWidget):
         self.refresh()
         self.show_item(item.id)
         self.changed.emit()
+
+    def import_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "批量导入文件夹")
+        if not folder:
+            return
+        result = self.service.import_folder(Path(folder), recursive=True, copy_audio=True)
+        self.refresh()
+        self.changed.emit()
+        details = f"已导入 {len(result.imported_ids)} 项（音频 {result.audio_count}、文本 {result.text_count}）；跳过 {len(result.skipped)} 个不支持或为空的文件。"
+        if result.errors:
+            details += "\n\n失败：\n" + "\n".join(result.errors[:10])
+            if len(result.errors) > 10:
+                details += f"\n……另有 {len(result.errors) - 10} 项"
+        QMessageBox.information(self, "批量导入完成", details)
 
     def batch_transcribe(self) -> None:
         queued = 0
@@ -394,10 +448,14 @@ class InboxPage(QWidget):
             self.changed.emit()
 
     def delete_current(self) -> None:
-        if self.current_item_id is None:
+        rows = self.table.selectionModel().selectedRows()
+        item_ids = [item.id for row in rows if (item := self.model.item_at(row.row()))]
+        if not item_ids and self.current_item_id is not None:
+            item_ids = [self.current_item_id]
+        if not item_ids:
             return
-        if QMessageBox.question(self, "确认删除", "仅删除软件记录，原始媒体文件会保留。继续吗？") == QMessageBox.StandardButton.Yes:
-            self.service.delete(self.current_item_id)
+        if QMessageBox.question(self, "确认删除", f"将删除选中的 {len(item_ids)} 条软件记录；原始媒体文件会保留。继续吗？") == QMessageBox.StandardButton.Yes:
+            self.service.delete_many(item_ids)
             self._clear_detail()
             self.refresh()
             self.changed.emit()
@@ -424,6 +482,11 @@ class InboxPage(QWidget):
         item = self.service.get(self.current_item_id) if self.current_item_id else None
         if item and item.audio_path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(item.audio_path).parent)))
+
+    def _open_in_system_player(self) -> None:
+        item = self.service.get(self.current_item_id) if self.current_item_id else None
+        if item and item.audio_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(item.audio_path))
 
     def _media_position_changed(self, position: int) -> None:
         if not self.audio_slider.isSliderDown():
@@ -458,7 +521,7 @@ class InboxPage(QWidget):
         self.summary_edit.clear()
         self.audio_time.setText("00:00 / 00:00")
         for button in (
-            self.play_button, self.stop_button, self.open_file_button, self.transcribe_button,
+            self.play_button, self.stop_button, self.open_file_button, self.system_player_button, self.transcribe_button,
             self.retranscribe_button, self.cancel_button, self.idea_button, self.archive_button,
             self.source_button, self.delete_button, self.save_transcript_button, self.restore_transcript_button,
             self.copy_transcript_button, self.generate_summary_button,

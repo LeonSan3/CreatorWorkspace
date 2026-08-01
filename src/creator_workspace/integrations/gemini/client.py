@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -64,6 +65,32 @@ class GeminiClient:
             mapped = exc if isinstance(exc, GeminiClientError) else self._map_error(exc)
             self._log(task_type, model, "failed", prompt, "", started, mapped.code, str(mapped))
             raise mapped from exc
+
+    def transcribe_audio(self, model: str, audio_path: Path, prompt: str) -> str:
+        """Upload one audio file to Gemini, transcribe it, then remove the remote temporary file."""
+        started = time.monotonic()
+        uploaded = None
+        try:
+            client = self._client()
+            uploaded = self._with_retry(lambda: client.files.upload(file=str(audio_path)))
+            response = self._with_retry(
+                lambda: client.models.generate_content(model=model, contents=[prompt, uploaded])
+            )
+            output = (response.text or "").strip()
+            if not output:
+                raise GeminiClientError("Gemini 返回了空转写", "empty_response")
+            self._log("audio_transcription", model, "completed", audio_path.name, output, started)
+            return output
+        except Exception as exc:
+            mapped = exc if isinstance(exc, GeminiClientError) else self._map_error(exc)
+            self._log("audio_transcription", model, "failed", audio_path.name, "", started, mapped.code, str(mapped))
+            raise mapped from exc
+        finally:
+            if uploaded is not None:
+                try:
+                    self._client().files.delete(name=uploaded.name)
+                except Exception:
+                    logger.info("Could not remove temporary Gemini upload", exc_info=True)
 
     def generate_structured(self, model: str, prompt: str, response_schema: type[BaseModel], *, task_type: str) -> BaseModel:
         started = time.monotonic()
